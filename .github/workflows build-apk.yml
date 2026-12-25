@@ -1,0 +1,64 @@
+name: Build APK
+
+on: [push, workflow_dispatch]
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Giải nén dự án
+        run: |
+          unzip -q ./*.zip -d /tmp/src
+          cp -a /tmp/src/tutien/. .
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Kiểm tra cốt truyện
+        run: python3 tools/validate.py
+      - name: Tải Godot và export templates
+        run: |
+          base=https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable
+          curl -fsSL -o /tmp/godot.zip $base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          curl -fsSL -o /tmp/templates.tpz $base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          mv /tmp/godot/Godot_v* /tmp/godot/godot
+          dir=$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          mkdir -p $dir
+          unzip -q /tmp/templates.tpz -d /tmp/tpl
+          mv /tmp/tpl/templates/* $dir/
+      - name: Kiểm thử trong Godot
+        run: |
+          /tmp/godot/godot --headless --path . --import
+          /tmp/godot/godot --headless --path . res://tests/smoke.tscn 2>&1 | tee smoke.log
+          grep -q "SMOKE OK" smoke.log
+          ! grep -E "SCRIPT ERROR|Parse Error" smoke.log
+      - name: Cấu hình Android
+        run: |
+          keytool -genkeypair -keystore /tmp/debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p $HOME/.config/godot
+          cat > $HOME/.config/godot/editor_settings-${GODOT_VERSION%.*}.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+      - name: Xuất APK (debug)
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /tmp/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          mkdir -p build
+          /tmp/godot/godot --headless --path . --export-debug Android build/TuTienNhanSinh.apk
+          test -s build/TuTienNhanSinh.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TuTienNhanSinh-apk
+          path: build/TuTienNhanSinh.apk
